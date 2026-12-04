@@ -215,7 +215,7 @@ A reviewer validates the submission by:
 |---|-----------|------|------|
 | R1 | Both frameworks are audited in one document with a consistent row shape. | §2 (ISO) and §3 (NIST) present with same columns. | Only one framework; different row shapes across sections. |
 | R2 | Every row has `{#, item, status, evidence, gap}`. | All five columns populated. | Rows with blank evidence or gap. |
-| R3 | Three-status policy used (`met | partial | gap`). | All three present. | Yes/no checklist. |
+| R3 | Three-status policy used (`met \| partial \| gap`). | All three present. | Yes/no checklist. |
 | R4 | `needs-research` markers used for unverified clauses; those rows cap at `partial`. | Markers present on AI-specific 25059 rows the auditor could not verify. | Row `met` on a clause whose numbering the auditor made up. |
 | R5 | Every `gap` and every actionable `partial` has a ticket in §4.1. | Gap register populated. | Gaps without tickets. |
 | R6 | Recorded-boundary list (§4.2) separates "intentionally out of scope" from "gap". | §4.2 present. | Out-of-scope items appear as `gap`. |

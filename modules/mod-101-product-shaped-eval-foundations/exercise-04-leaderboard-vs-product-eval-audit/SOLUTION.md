@@ -201,7 +201,7 @@ A reviewer validates the submission by:
 | # | Criterion | Pass | Fail |
 |---|-----------|------|------|
 | R1 | Every product criterion has a row with an analogy level per audited leaderboard. | 1:1 coverage. | Rows missing; blank cells. |
-| R2 | Analogy levels follow `aligned | partial | silent` with explicit rules. | Taxonomy declared in §1. | Ad-hoc labels. |
+| R2 | Analogy levels follow `aligned \| partial \| silent` with explicit rules. | Taxonomy declared in §1. | Ad-hoc labels. |
 | R3 | `silent` rows name the task-definition reason, not an opinion. | "Arena has no tool-calling notion" style. | "doesn't really fit" style. |
 | R4 | `partial` rows name the distribution / stake / grounding gap. | Concrete mismatch per row. | Prose hand-wave. |
 | R5 | §4 names what the leaderboard IS useful for in this context. | Concrete uses listed. | Section absent. |
