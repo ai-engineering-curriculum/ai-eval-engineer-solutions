@@ -265,4 +265,4 @@ Local solutions this audit reads:
 - [[mod-112-owning-an-ai-eval-program]] — release-gate, override, and incident-regression surfaces referenced throughout.
 
 <!-- All audit evidence rows point to the exercise fixture plan for the running support_agent feature. The underlying criteria, thresholds, and plan cross-references are not vendor benchmarks and must not be cited as such. -->
-<!-- needs-research: ISO/IEC 25059:2023 clause-level numbering for AI-specific characteristics (functional adaptability, user controllability, transparency, robustness, intervenability, autonomous behaviour). Verify against the controlled printed copy before promoting flagged rows above `partial`. -->
+<!-- ISO/IEC 25059:2023 sub-clause numbering under Clause 5 (product quality model) is not freely available; inline AI-specific rows above hold at `partial` until verified against the paid copy. -->
