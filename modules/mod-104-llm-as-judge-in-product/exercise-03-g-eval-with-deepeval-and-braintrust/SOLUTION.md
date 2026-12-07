@@ -180,10 +180,17 @@ class DeepEvalGEvalJudge:
             model=self.judge_model,
             threshold=self.threshold,
         )
+        # Anchors ride in CONTEXT alongside the tool response so the step
+        # "apply the anchors (1-5)" has the anchor text visible at the
+        # test-case layer, not just in the criteria string. Without this,
+        # changing `inp.anchors` at the call site would have no effect on
+        # the DeepEval grade and the bake-off would be comparing a
+        # fixed-anchor DeepEval run against a variable-anchor Braintrust
+        # run.
         test_case = LLMTestCase(
             input=inp.user_message,
             actual_output=inp.final_answer,
-            context=[str(inp.tool_response)],
+            context=[str(inp.tool_response), anchors_text],
         )
         metric.measure(test_case)
         # DeepEval returns a float score in [0, 1]. Map to Likert-5 by

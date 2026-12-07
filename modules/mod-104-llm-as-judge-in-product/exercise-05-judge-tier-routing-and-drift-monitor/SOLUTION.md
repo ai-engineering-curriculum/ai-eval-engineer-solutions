@@ -129,7 +129,7 @@ rules:
     reason:     pairwise disagreement across swap routes to human
 
   - name:       t0_runs_first
-    match:      { prior: null }                # only before any tier has scored
+    match:      { prior_absent: true }         # only before any tier has scored
     terminal:   T0
     reason:     every sampled trace sees the cheap judge on first touch
 
@@ -189,6 +189,15 @@ def _match(rule_match: dict, ctx: dict) -> bool:
     for key, value in rule_match.items():
         if key == "always" or key in ("verdict_in", "or_confidence"):
             continue
+        if key == "prior_absent":
+            # Explicit flag for first-touch routing. Using `{prior: null}`
+            # here would compile to a Python `None`-equality check, which
+            # is correct today but reads as "prior is unconstrained" to a
+            # future policy editor — leaking the T0 rule into every
+            # subsequent decision. The boolean names the invariant.
+            if bool(value) != (ctx.get("prior") is None):
+                return False
+            continue
         if key == "score_01_in":
             lo, hi = value
             v = ctx.get("score_01")
@@ -242,7 +251,13 @@ from typing import Iterable
 def psi(reference: dict, current: dict, floor: float = 1e-6) -> float:
     """PSI for two categorical distributions keyed on the same labels.
     Both inputs map label -> share in [0, 1]. Shares smaller than `floor`
-    are floored to avoid log(0)."""
+    are floored to avoid log(0). Keys are coerced to strings before the
+    merge: a baseline round-tripped through JSON has string keys (`"1"`)
+    while `hist_from_ints()` emits ints, and treating those as disjoint
+    categorical universes fires a ~24-nat major-drift page even when the
+    two distributions are identical."""
+    reference = {str(k): v for k, v in reference.items()}
+    current = {str(k): v for k, v in current.items()}
     keys = set(reference) | set(current)
     out = 0.0
     for k in keys:
