@@ -158,9 +158,12 @@ class DeepEvalGEvalJudge:
         self.threshold = threshold
 
     def score(self, inp: GEvalInput) -> GEvalOutput:
-        # Anchors are part of the rubric input, not framework boilerplate.
-        # Braintrust renders them into its prompt; DeepEval has to carry
-        # them in the criteria so the two frameworks grade the same task.
+        # `inp.anchors` must flow into both the GEval metric (via `criteria`)
+        # and the LLMTestCase (via `context`). Braintrust renders the anchors
+        # into its prompt directly; DeepEval only sees what is in `criteria`
+        # and the test-case fields. If either side is omitted, changing
+        # `inp.anchors` at the call site has no effect on the DeepEval grade
+        # and the bake-off compares differently-specified grading tasks.
         anchors_text = "\n".join(
             f"{k}: {v}" for k, v in sorted(inp.anchors.items())
         )
@@ -180,13 +183,6 @@ class DeepEvalGEvalJudge:
             model=self.judge_model,
             threshold=self.threshold,
         )
-        # Anchors ride in CONTEXT alongside the tool response so the step
-        # "apply the anchors (1-5)" has the anchor text visible at the
-        # test-case layer, not just in the criteria string. Without this,
-        # changing `inp.anchors` at the call site would have no effect on
-        # the DeepEval grade and the bake-off would be comparing a
-        # fixed-anchor DeepEval run against a variable-anchor Braintrust
-        # run.
         test_case = LLMTestCase(
             input=inp.user_message,
             actual_output=inp.final_answer,

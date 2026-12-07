@@ -129,7 +129,7 @@ rules:
     reason:     pairwise disagreement across swap routes to human
 
   - name:       t0_runs_first
-    match:      { prior_absent: true }         # only before any tier has scored
+    match:      { prior: null }                # first touch only; must not match T0/T1 re-entries
     terminal:   T0
     reason:     every sampled trace sees the cheap judge on first touch
 
@@ -188,15 +188,6 @@ def _match(rule_match: dict, ctx: dict) -> bool:
     or_confidence = rule_match.get("or_confidence")
     for key, value in rule_match.items():
         if key == "always" or key in ("verdict_in", "or_confidence"):
-            continue
-        if key == "prior_absent":
-            # Explicit flag for first-touch routing. Using `{prior: null}`
-            # here would compile to a Python `None`-equality check, which
-            # is correct today but reads as "prior is unconstrained" to a
-            # future policy editor — leaking the T0 rule into every
-            # subsequent decision. The boolean names the invariant.
-            if bool(value) != (ctx.get("prior") is None):
-                return False
             continue
         if key == "score_01_in":
             lo, hi = value
@@ -344,12 +335,8 @@ def run_daily(
     policy_sha: str,
 ) -> list[DriftAlert]:
     baseline = json.loads(Path(baseline_path).read_text())
-    # JSON round-trips int keys into strings; coerce the histogram bins
-    # back to ints so psi() compares matching keys instead of treating the
-    # baseline and live distributions as disjoint categorical universes.
-    baseline["scale_use_hist"] = {
-        int(k): v for k, v in baseline["scale_use_hist"].items()
-    }
+    # Histogram key types (int bins vs JSON-stringified bins) are normalized
+    # inside psi() itself, so the baseline can be fed in as-loaded.
     rows = [json.loads(l) for l in Path(reference_fixture_path).read_text().splitlines() if l.strip()]
     live_scores = [judge_rescore_fn(r) for r in rows]
     live_hist = hist_from_ints(live_scores, LIKERT_BINS)
