@@ -239,13 +239,20 @@ from calibration.stats import (
 from calibration.slices import slice_qwk_with_ci
 from calibration.report import render_report
 
-# Wiring to ex-02 pipeline + ex-01 rubric. In production the pipeline
-# import is real; in the unit tests it is stubbed.
+# Wiring to ex-02 pipeline + ex-01 rubric. Pipeline callables are passed
+# in by the caller (production or test harness) — they are objects, not
+# JSON-encodable, so they MUST NOT be read from fixture rows.
 from judge_pipeline.absolute import run_absolute                   # ex-02
 from judge_pipeline.schema import AbsoluteRequest, ToolCall
 
 
-def main(fixture_path: str, thresholds_path: str, report_path: str) -> int:
+def main(
+    fixture_path: str, thresholds_path: str, report_path: str,
+    *,
+    judge_call,          # callable, from ex-02 pipeline; tests inject a stub
+    prompt_builder,      # callable, from ex-02 pipeline; tests inject a stub
+    counter,             # JudgeCallCounter from ex-02; one per run
+) -> int:
     thresholds = yaml.safe_load(Path(thresholds_path).read_text())
     rows = [json.loads(l) for l in Path(fixture_path).read_text().splitlines() if l.strip()]
 
@@ -273,8 +280,8 @@ def main(fixture_path: str, thresholds_path: str, report_path: str) -> int:
             tool_calls=[ToolCall(name="orders.get_status", response=r["tool_response"])],
             generator_family=r["generator_family"],
         )
-        v = run_absolute(req, judge_call=r["_judge_call"], counter=r["_counter"],
-                        prompt_builder=r["_prompt_builder"])
+        v = run_absolute(req, judge_call=judge_call, counter=counter,
+                        prompt_builder=prompt_builder)
         # Pipeline returns an AbsoluteVerdict; map to int Likert.
         r["judge_score_likert"] = int(v.score) if v.score != "refuse" else 1
 
@@ -316,7 +323,16 @@ def main(fixture_path: str, thresholds_path: str, report_path: str) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(*sys.argv[1:]))
+    # Real production wiring: resolve pipeline callables from ex-02 here so
+    # the fixture JSON stays free of callable objects.
+    from judge_pipeline.pipeline import call_judge, build_prompt       # ex-02
+    from judge_pipeline.rotation import JudgeCallCounter               # ex-02
+    sys.exit(main(
+        *sys.argv[1:],
+        judge_call=call_judge,
+        prompt_builder=build_prompt,
+        counter=JudgeCallCounter(),
+    ))
 ```
 
 ### 2.6 `calibration/report.py` — rendered output shape

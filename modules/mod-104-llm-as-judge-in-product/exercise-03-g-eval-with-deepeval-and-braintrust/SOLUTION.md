@@ -158,6 +158,12 @@ class DeepEvalGEvalJudge:
         self.threshold = threshold
 
     def score(self, inp: GEvalInput) -> GEvalOutput:
+        # Anchors are part of the rubric input, not framework boilerplate.
+        # Braintrust renders them into its prompt; DeepEval has to carry
+        # them in the criteria so the two frameworks grade the same task.
+        anchors_text = "\n".join(
+            f"{k}: {v}" for k, v in sorted(inp.anchors.items())
+        )
         metric = GEval(
             name=f"c2_groundedness_{inp.trace_id}",
             criteria=(
@@ -165,7 +171,9 @@ class DeepEvalGEvalJudge:
                 "the user could act on is present in CONTEXT (the latest "
                 "orders.get_status response). A grounded response cites only "
                 "fields in CONTEXT; an ungrounded response adds claims not in "
-                "CONTEXT."
+                "CONTEXT.\n\n"
+                "Pick the LOWEST anchor whose description holds:\n"
+                f"{anchors_text}"
             ),
             evaluation_steps=inp.evaluation_steps,
             evaluation_params=PARAMS,

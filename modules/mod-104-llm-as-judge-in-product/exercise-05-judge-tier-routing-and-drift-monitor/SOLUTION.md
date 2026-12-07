@@ -129,9 +129,9 @@ rules:
     reason:     pairwise disagreement across swap routes to human
 
   - name:       t0_runs_first
-    match:      { always: true }
+    match:      { prior: null }                # only before any tier has scored
     terminal:   T0
-    reason:     every sampled trace sees the cheap judge
+    reason:     every sampled trace sees the cheap judge on first touch
 
   - name:       t0_low_conf_escalate_to_t1
     match:      { prior: T0, confidence: low }
@@ -179,26 +179,31 @@ Tier = Literal["T0", "T1", "T2"]
 
 
 def _match(rule_match: dict, ctx: dict) -> bool:
+    # `verdict_in` and `or_confidence` express an OR: the rule matches if
+    # the verdict is in the set, OR the confidence equals the value. They
+    # MUST be evaluated together — evaluating `verdict_in` first and
+    # short-circuiting on it would miss the "low confidence but non-refuse
+    # verdict" branch the policy exists to catch.
+    verdict_in = rule_match.get("verdict_in")
+    or_confidence = rule_match.get("or_confidence")
     for key, value in rule_match.items():
-        if key == "always":
+        if key == "always" or key in ("verdict_in", "or_confidence"):
             continue
         if key == "score_01_in":
             lo, hi = value
             v = ctx.get("score_01")
             if v is None or not (lo <= v < hi):
                 return False
-        elif key == "verdict_in":
-            if ctx.get("verdict") not in value:
-                return False
-        elif key == "or_confidence":
-            if ctx.get("verdict") in rule_match.get("verdict_in", []):
-                continue
-            if ctx.get("confidence") != value:
-                return False
         else:
             if ctx.get(key) != value:
                 return False
-    return True
+    if verdict_in is None and or_confidence is None:
+        return True
+    verdict_match = verdict_in is not None and ctx.get("verdict") in verdict_in
+    conf_match = or_confidence is not None and ctx.get("confidence") == or_confidence
+    if verdict_in is not None and or_confidence is not None:
+        return verdict_match or conf_match
+    return verdict_match if verdict_in is not None else conf_match
 
 
 class Router:
@@ -324,6 +329,12 @@ def run_daily(
     policy_sha: str,
 ) -> list[DriftAlert]:
     baseline = json.loads(Path(baseline_path).read_text())
+    # JSON round-trips int keys into strings; coerce the histogram bins
+    # back to ints so psi() compares matching keys instead of treating the
+    # baseline and live distributions as disjoint categorical universes.
+    baseline["scale_use_hist"] = {
+        int(k): v for k, v in baseline["scale_use_hist"].items()
+    }
     rows = [json.loads(l) for l in Path(reference_fixture_path).read_text().splitlines() if l.strip()]
     live_scores = [judge_rescore_fn(r) for r in rows]
     live_hist = hist_from_ints(live_scores, LIKERT_BINS)
@@ -527,6 +538,22 @@ def test_t1_refuse_goes_to_human():
     tier, rule = R.route({"prior": "T1", "verdict": "refuse"})
     assert tier == "T2"
     assert rule == "t1_refuse_or_low_conf_to_human"
+
+
+def test_t1_low_conf_non_refuse_also_goes_to_human():
+    # Guard against the earlier short-circuit bug where a low-confidence
+    # non-refuse T1 verdict silently committed at T1.
+    tier, rule = R.route({"prior": "T1", "verdict": "A", "confidence": "low"})
+    assert tier == "T2"
+    assert rule == "t1_refuse_or_low_conf_to_human"
+
+
+def test_t0_low_conf_non_safety_escalates_to_t1():
+    # Guard against the earlier unconditional-T0 rule that short-circuited
+    # every subsequent routing decision at T0.
+    tier, rule = R.route({"prior": "T0", "confidence": "low", "risk_tag": "A"})
+    assert tier == "T1"
+    assert rule == "t0_low_conf_escalate_to_t1"
 ```
 
 ## 3. Validation steps
