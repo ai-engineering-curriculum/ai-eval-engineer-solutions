@@ -233,7 +233,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from datasets import Dataset
+from langchain_openai import ChatOpenAI
 from ragas import evaluate
+from ragas.llms import LangchainLLMWrapper
 from ragas.metrics import faithfulness
 
 from .generate import Generator
@@ -255,7 +257,11 @@ class SensitivityRow:
 
 def faithfulness_for(cases: list[dict], judge_model: str) -> dict[str, float | None]:
     ds = Dataset.from_list(cases)
-    report = evaluate(ds, metrics=[faithfulness])
+    # Pin the judge for both the clean and the noised faithfulness calls. Without
+    # llm=, RAGAS falls back to its default and the paired delta is produced by
+    # whichever model RAGAS picked — not --judge-model.
+    judge_llm = LangchainLLMWrapper(ChatOpenAI(model=judge_model, temperature=0))
+    report = evaluate(ds, metrics=[faithfulness], llm=judge_llm)
     out: dict[str, float | None] = {}
     for c, row in zip(cases, report.to_pandas().to_dict(orient="records")):
         fa = row.get("faithfulness")
