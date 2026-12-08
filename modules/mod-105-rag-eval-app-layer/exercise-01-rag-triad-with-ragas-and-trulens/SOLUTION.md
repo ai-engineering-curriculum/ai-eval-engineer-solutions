@@ -107,7 +107,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from datasets import Dataset
+from langchain_openai import ChatOpenAI
 from ragas import evaluate
+from ragas.llms import LangchainLLMWrapper
 from ragas.metrics import (
     context_precision,     # context relevance in the triad sense
     faithfulness,          # groundedness in the triad sense
@@ -149,9 +151,14 @@ def run_ragas(cases: list[Case], judge_model: str) -> list[TriadScore]:
         }
         for c in cases
     ])
+    # Pin the RAGAS judge to the same model TruLens is pointed at — without
+    # llm=, RAGAS falls back to its default and --judge-model only changes
+    # the provenance string, not the scores.
+    judge_llm = LangchainLLMWrapper(ChatOpenAI(model=judge_model, temperature=0))
     report = evaluate(
         dataset,
         metrics=[context_precision, faithfulness, answer_relevancy],
+        llm=judge_llm,
     )
     rows: list[TriadScore] = []
     for case, row in zip(cases, report.to_pandas().to_dict(orient="records")):

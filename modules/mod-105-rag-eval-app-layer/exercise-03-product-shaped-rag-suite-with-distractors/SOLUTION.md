@@ -91,21 +91,34 @@ class Doc:
     tags: dict
 
 
+def gold_doc_id(text: str) -> str:
+    """Content-address a gold chunk. Identical policy text across cases
+    produces the same doc_id, so the corpus holds one copy and retrieval
+    under any case still registers as a hit for every case that cites it."""
+    normalized = text.strip()
+    return "gold::" + hashlib.sha256(normalized.encode()).hexdigest()[:16]
+
+
 def build_corpus(cases_path: pathlib.Path, pool_path: pathlib.Path) -> list[Doc]:
     """Merge gold contexts and all distractor pool entries into one corpus.
 
-    Every doc is tagged with (source, pool_id, tier) so the downstream
+    Gold docs are content-addressed so cases that share a policy chunk share
+    the same doc_id; `case_ids` tags the full set of cases that reference it.
+    Distractor docs are tagged with (source, pool_id, tier) so the downstream
     retrieval report can slice by distractor tier.
     """
     cases = [json.loads(l) for l in cases_path.read_text().splitlines() if l.strip()]
     pool = [json.loads(l) for l in pool_path.read_text().splitlines() if l.strip()]
 
     corpus: dict[str, Doc] = {}
+    gold_case_ids: dict[str, set[str]] = {}
     for c in cases:
-        for i, text in enumerate(c["gold_contexts"]):
-            doc_id = f"gold::{c['case_id']}::{i}"
+        for text in c["gold_contexts"]:
+            doc_id = gold_doc_id(text)
+            gold_case_ids.setdefault(doc_id, set()).add(c["case_id"])
             corpus[doc_id] = Doc(doc_id=doc_id, text=text,
-                                 tags={"source": "gold", "case_id": c["case_id"]})
+                                 tags={"source": "gold",
+                                       "case_ids": sorted(gold_case_ids[doc_id])})
     for p in pool:
         doc_id = p["doc_id"]
         corpus[doc_id] = Doc(doc_id=doc_id, text=p["text"],
@@ -161,7 +174,38 @@ class DenseRetriever:
         )
 ```
 
-### 2.5 `suite/run_suite.py` — the end-to-end run
+### 2.5 `suite/generate.py` — call the app under test
+
+```python
+from __future__ import annotations
+
+from openai import OpenAI
+
+
+def run_app(question: str, retrieved_contexts: list[str],
+            client: OpenAI, model: str = "gpt-4o-mini") -> str:
+    """Generate an answer for the suite's question from the retrieved context.
+
+    The suite is end-to-end on purpose: without an answer, downstream harnesses
+    (exercise-02 attribution, exercise-04 noise sensitivity) have no generator
+    output to score. Keep the prompt minimal; the suite is an eval harness, not
+    the product prompt."""
+    joined = "\n\n".join(f"[{i}] {c}" for i, c in enumerate(retrieved_contexts))
+    msg = (
+        "Answer the user's question using ONLY the retrieved contexts below. "
+        "If the contexts do not answer the question, say so explicitly.\n\n"
+        f"question: {question}\n\nretrieved_contexts:\n{joined}"
+    )
+    resp = client.chat.completions.create(
+        model=model,
+        messages=[{"role": "user", "content": msg}],
+        temperature=0,
+        timeout=30,
+    )
+    return resp.choices[0].message.content or ""
+```
+
+### 2.6 `suite/run_suite.py` — the end-to-end run
 
 ```python
 from __future__ import annotations
@@ -170,7 +214,10 @@ import json
 import pathlib
 from dataclasses import asdict
 
-from .build_corpus import build_corpus, corpus_version_id
+from openai import OpenAI
+
+from .build_corpus import build_corpus, corpus_version_id, gold_doc_id
+from .generate import run_app
 from .retrieve import DenseRetriever
 
 
@@ -180,35 +227,44 @@ def main(argv=None) -> int:
     ap.add_argument("--pool", type=pathlib.Path, required=True)
     ap.add_argument("--out", type=pathlib.Path, required=True)
     ap.add_argument("--k", type=int, default=3)
+    ap.add_argument("--app-model", default="gpt-4o-mini")
     args = ap.parse_args(argv)
 
     cases = [json.loads(l) for l in args.cases.read_text().splitlines() if l.strip()]
     corpus = build_corpus(args.cases, args.pool)
     version_id = corpus_version_id(corpus)
     retriever = DenseRetriever(corpus)
+    client = OpenAI()
 
     args.out.mkdir(parents=True, exist_ok=True)
     out_rows = []
     for c in cases:
         r = retriever.retrieve(c["question"], k=args.k)
-        gold_doc_ids = {f"gold::{c['case_id']}::{i}" for i, _ in enumerate(c["gold_contexts"])}
-        tp = len(set(r.retrieved_doc_ids) & gold_doc_ids)
+        gold_ids = {gold_doc_id(t) for t in c["gold_contexts"]}
+        tp = len(set(r.retrieved_doc_ids) & gold_ids)
         distractors_in_top_k = [t for t in r.retrieved_tags if t.get("source") == "distractor"]
+        answer = run_app(c["question"], r.retrieved_texts, client=client, model=args.app_model)
 
         out_rows.append({
             "case_id": c["case_id"],
             "task": c["task"],
             "cohort": c["cohort"],
+            "question": c["question"],
+            "answer": answer,
+            "gold_answer": c["gold_answer"],
+            "gold_contexts": c["gold_contexts"],
+            "retrieved_contexts": r.retrieved_texts,
+            "distractor_pool_id": c["distractor_pool_id"],
             "distractor_tier": c.get("distractor_tier"),
             "corpus_version_id": version_id,
             "retrieved_doc_ids": r.retrieved_doc_ids,
-            "retrieved_texts": r.retrieved_texts,
             "hit_at_k": int(tp > 0),
             "gold_in_top_k": tp,
             "distractors_in_top_k": len(distractors_in_top_k),
             "top_distractor_tier": max(
                 (t.get("tier") for t in distractors_in_top_k), default=None
             ),
+            "app_model": args.app_model,
         })
 
     (args.out / "suite_run.jsonl").write_text(
@@ -258,7 +314,7 @@ if __name__ == "__main__":
     raise SystemExit(main())
 ```
 
-### 2.6 `suite/tests/test_corpus.py`
+### 2.7 `suite/tests/test_corpus.py`
 
 ```python
 import json
@@ -268,6 +324,7 @@ from suite.build_corpus import build_corpus, corpus_version_id
 
 
 def _write_fixture(tmp_path, cases, pool):
+    tmp_path.mkdir(parents=True, exist_ok=True)
     cp = tmp_path / "cases.jsonl"
     pp = tmp_path / "pool.jsonl"
     cp.write_text("\n".join(json.dumps(r) for r in cases))
@@ -294,13 +351,10 @@ def test_corpus_version_bumps_when_distractor_changes(tmp_path):
                               [{"pool_id": "p", "tier": 1, "doc_id": "d", "text": "v1"}])
     cp2, pp2 = _write_fixture(tmp_path / "b", cases,
                               [{"pool_id": "p", "tier": 1, "doc_id": "d", "text": "v2"}])
-    (tmp_path / "a").mkdir(exist_ok=True)
-    (tmp_path / "b").mkdir(exist_ok=True)
-    # regenerate because the write happened after mkdir
     assert corpus_version_id(build_corpus(cp1, pp1)) != corpus_version_id(build_corpus(cp2, pp2))
 ```
 
-### 2.7 Expected suite report (fixture, directional)
+### 2.8 Expected suite report (fixture, directional)
 
 ```
 # RAG suite report

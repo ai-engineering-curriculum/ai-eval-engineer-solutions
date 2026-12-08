@@ -14,7 +14,7 @@ Together, these two metrics tell you whether your RAG system is *robust* and *ac
 
 Five load-bearing choices:
 
-1. **Noise sensitivity is a paired delta, not an absolute.** For each case you score faithfulness twice — once on the clean retrieved contexts, once on a noised version of the same contexts — and report the *drop*. This isolates the effect of noise from the baseline hallucination rate.
+1. **Noise sensitivity is a paired delta, not an absolute.** For each case you regenerate the answer twice — once from the clean retrieved contexts, once from a noised version of the same contexts — score faithfulness of each regenerated answer against the context it was produced from, and report the *drop*. Scoring the fixture's pre-existing answer under two contexts would measure judge-rescoring, not whether the generator adopts a distractor; the drop only isolates noise-induced hallucination when the answer is regenerated under each condition.
 2. **The noise is bounded and reproducible.** The harness takes a `--noise-tier` in `{1, 2, 3}` (the same tiers as the exercise-03 distractor pool) and a `--noise-seed`. The same `(fixture, tier, seed)` produces the same noised rows.
 3. **Context utilisation is per-sentence, not per-chunk.** Measuring "did the answer mention this chunk" over-credits any chunk whose entity shows up in the answer. The harness decomposes the answer into atomic claims and asks per claim: which retrieved context supports it? The utilisation score is the fraction of retrieved sentences that support ≥ 1 claim.
 4. **Both metrics write rows in every case.** Null signals (judge error, empty answer, over-budget) land as rows with `status != "ok"` and null scores, the same as every other evaluator in the module.
@@ -28,9 +28,12 @@ cases.jsonl  + distractor_pool.jsonl  + noise_tier + noise_seed
      ▼
 pair_builder() ──► (clean_contexts, noised_contexts) per case
      │
-     ├──► faithfulness(clean)  ──► fa_clean
-     ├──► faithfulness(noised) ──► fa_noised
-     └──► utilisation(contexts, answer) ──► util
+     ├──► generate(clean_contexts)  ──► answer_clean
+     ├──► generate(noised_contexts) ──► answer_noised
+     │                     │
+     │                     ├──► faithfulness(answer_clean,  clean_contexts)  ──► fa_clean
+     │                     └──► faithfulness(answer_noised, noised_contexts) ──► fa_noised
+     └──► utilisation(clean_contexts, answer_clean) ──► util
                     │
                     ▼
       noise_sensitivity = fa_clean - fa_noised   (clipped at 0)
@@ -190,7 +193,40 @@ def utilisation_score(
         return UtilisationScore(case_id, None, None, len(sentences), "error")
 ```
 
-### 2.3 `harness/sensitivity.py` — paired faithfulness delta
+### 2.3 `harness/generate.py` — regenerate the app answer per context
+
+```python
+from __future__ import annotations
+from typing import Callable
+
+from openai import OpenAI
+
+Generator = Callable[[str, list[str]], str]
+
+
+def openai_generator(client: OpenAI, model: str) -> Generator:
+    """Return a generator the harness can call for both the clean and the
+    noised context. Regenerating under each condition — rather than reusing
+    the fixture's pre-existing answer — is what lets the paired faithfulness
+    delta actually measure the generator's robustness to added noise."""
+    def _generate(question: str, contexts: list[str]) -> str:
+        joined = "\n\n".join(f"[{i}] {c}" for i, c in enumerate(contexts))
+        msg = (
+            "Answer the user's question using ONLY the retrieved contexts below. "
+            "If the contexts do not answer the question, say so explicitly.\n\n"
+            f"question: {question}\n\nretrieved_contexts:\n{joined}"
+        )
+        resp = client.chat.completions.create(
+            model=model,
+            messages=[{"role": "user", "content": msg}],
+            temperature=0,
+            timeout=30,
+        )
+        return resp.choices[0].message.content or ""
+    return _generate
+```
+
+### 2.4 `harness/sensitivity.py` — paired faithfulness delta
 
 ```python
 from __future__ import annotations
@@ -200,12 +236,15 @@ from datasets import Dataset
 from ragas import evaluate
 from ragas.metrics import faithfulness
 
+from .generate import Generator
 from .noise import NoisedCase
 
 
 @dataclass(frozen=True)
 class SensitivityRow:
     case_id: str
+    answer_clean: str | None
+    answer_noised: str | None
     faithfulness_clean: float | None
     faithfulness_noised: float | None
     noise_sensitivity: float | None
@@ -230,13 +269,25 @@ def faithfulness_for(cases: list[dict], judge_model: str) -> dict[str, float | N
     return out
 
 
-def sensitivity_rows(ncases: list[NoisedCase], judge_model: str) -> list[SensitivityRow]:
+def sensitivity_rows(
+    ncases: list[NoisedCase],
+    judge_model: str,
+    generate: Generator,
+) -> list[SensitivityRow]:
+    # Regenerate under each condition — the fixture's n.answer is not reused,
+    # because scoring one static answer against two contexts would measure
+    # judge-rescoring, not the generator's reaction to the distractor.
+    answers_clean = {n.case_id: generate(n.question, list(n.clean_contexts)) for n in ncases}
+    answers_noised = {n.case_id: generate(n.question, list(n.noised_contexts)) for n in ncases}
+
     clean_in = [{
-        "case_id": n.case_id, "question": n.question, "answer": n.answer,
+        "case_id": n.case_id, "question": n.question,
+        "answer": answers_clean[n.case_id],
         "contexts": n.clean_contexts, "ground_truth": ""
     } for n in ncases]
     noised_in = [{
-        "case_id": n.case_id, "question": n.question, "answer": n.answer,
+        "case_id": n.case_id, "question": n.question,
+        "answer": answers_noised[n.case_id],
         "contexts": n.noised_contexts, "ground_truth": ""
     } for n in ncases]
 
@@ -246,23 +297,26 @@ def sensitivity_rows(ncases: list[NoisedCase], judge_model: str) -> list[Sensiti
     rows: list[SensitivityRow] = []
     for n in ncases:
         fc, fn = clean.get(n.case_id), noised.get(n.case_id)
+        ac, an = answers_clean[n.case_id], answers_noised[n.case_id]
         if fc is None or fn is None:
             rows.append(SensitivityRow(
-                case_id=n.case_id, faithfulness_clean=fc, faithfulness_noised=fn,
+                case_id=n.case_id, answer_clean=ac, answer_noised=an,
+                faithfulness_clean=fc, faithfulness_noised=fn,
                 noise_sensitivity=None, noise_tier=n.noise_tier,
                 noise_seed=n.noise_seed, status="error",
             ))
             continue
         delta = max(0.0, fc - fn)        # clip at 0; a gain under noise is reported as 0
         rows.append(SensitivityRow(
-            case_id=n.case_id, faithfulness_clean=fc, faithfulness_noised=fn,
+            case_id=n.case_id, answer_clean=ac, answer_noised=an,
+            faithfulness_clean=fc, faithfulness_noised=fn,
             noise_sensitivity=delta, noise_tier=n.noise_tier,
             noise_seed=n.noise_seed, status="ok",
         ))
     return rows
 ```
 
-### 2.4 `harness/cli.py`
+### 2.5 `harness/cli.py`
 
 ```python
 from __future__ import annotations
@@ -273,6 +327,7 @@ from dataclasses import asdict
 
 from openai import OpenAI
 
+from .generate import openai_generator
 from .noise import inject, load_pool
 from .sensitivity import sensitivity_rows
 from .utilisation import utilisation_score
@@ -286,6 +341,7 @@ def main(argv=None) -> int:
     ap.add_argument("--noise-tier", type=int, choices=[1, 2, 3], default=2)
     ap.add_argument("--noise-seed", type=int, default=20261207)
     ap.add_argument("--judge-model", default="gpt-4o-mini")
+    ap.add_argument("--app-model", default="gpt-4o-mini")
     ap.add_argument("--block-noise", type=float, default=0.15)
     ap.add_argument("--block-utilisation", type=float, default=0.30)
     args = ap.parse_args(argv)
@@ -294,13 +350,19 @@ def main(argv=None) -> int:
     pool = load_pool(args.pool)
 
     ncases = inject(cases, pool, tier=args.noise_tier, seed=args.noise_seed)
-    sens_rows = {r.case_id: r for r in sensitivity_rows(ncases, args.judge_model)}
-
     client = OpenAI()
+    generate = openai_generator(client, args.app_model)
+    sens_rows = {
+        r.case_id: r
+        for r in sensitivity_rows(ncases, args.judge_model, generate=generate)
+    }
+
     util_rows = {}
     for n in ncases:
+        s = sens_rows[n.case_id]
         util_rows[n.case_id] = utilisation_score(
-            case_id=n.case_id, question=n.question, answer=n.answer,
+            case_id=n.case_id, question=n.question,
+            answer=s.answer_clean or "",
             contexts=n.clean_contexts, client=client, judge_model=args.judge_model,
         )
 
@@ -375,7 +437,7 @@ if __name__ == "__main__":
     raise SystemExit(main())
 ```
 
-### 2.5 `harness/tests/test_noise.py`
+### 2.6 `harness/tests/test_noise.py`
 
 ```python
 import json
@@ -428,7 +490,7 @@ def test_inject_adds_exactly_one_chunk(tmp_path):
     assert a[0].noised_contexts[0] == "g1"                   # rank 0 never swapped
 ```
 
-### 2.6 Expected robustness report (fixture, directional)
+### 2.7 Expected robustness report (fixture, directional)
 
 ```
 # RAG robustness report
@@ -463,7 +525,7 @@ The blocked set is the signal: these are cases where the generator both ignores 
 
 | #   | Criterion                                                                                                 | Pass                                                                 | Fail                                                      |
 | --- | --------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------- | --------------------------------------------------------- |
-| R1  | Noise sensitivity is a paired delta between faithfulness on clean and noised contexts.                    | Harness computes both and reports the drop.                           | Reports faithfulness on noised context only.             |
+| R1  | Noise sensitivity is a paired delta between faithfulness on clean and noised contexts, with the answer regenerated under each condition. | Harness regenerates both answers from the same generator, scores faithfulness per condition, and reports the drop. | Scores a single pre-existing answer against both contexts; reports faithfulness on noised context only. |
 | R2  | Noise injection is reproducible under `(tier, seed)`.                                                     | Determinism test passes.                                              | Noise is stochastic without a seed.                       |
 | R3  | Noise is bounded (one distractor per case, from a tier-tagged pool).                                      | Inserted contexts differ by exactly one row.                          | Random text spliced in; no tier semantics.                |
 | R4  | Context utilisation is grounded on per-sentence support, not keyword overlap.                              | Judge prompt names paraphrase / restate as the test.                  | Uses TF-IDF or substring overlap as a proxy.              |
@@ -479,6 +541,7 @@ Hard-required: R1, R2, R4, R5, R6. A passing submission is 8+ of 10.
 ## 5. Common mistakes
 
 - **Reporting a single-pass "robustness" number.** Without the clean/noised pair, you cannot tell whether the model is well-grounded and robust, or poorly grounded regardless of noise. Always report the delta.
+- **Scoring one static answer against two contexts.** Reusing the fixture's answer for both the clean and the noised faithfulness call measures how the judge re-grades an existing answer against different evidence — not whether the generator starts quoting the distractor. The generator must be re-run on the noised context so a case that would adopt a false distractor actually registers as noise-sensitive.
 - **Random Wikipedia noise.** Random noise doesn't model what a real retriever surfaces. Use product-plausible distractors from the exercise-03 pool, tier-graded.
 - **Stochastic noise without a seed.** Two runs produce two different block sets; the dashboard oscillates and release decisions become indefensible. Always pin `(tier, seed)`.
 - **Unbounded noise ("inject everything")**. A context padded with ten distractors tests nothing you can act on — any retriever will fail. One distractor at a random mid-rank is the adversarial case worth measuring.
