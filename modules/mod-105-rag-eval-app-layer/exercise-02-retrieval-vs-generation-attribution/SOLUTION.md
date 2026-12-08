@@ -407,7 +407,7 @@ Exact numeric scores depend on the judge model; the class assignment is what the
 
 | #   | Criterion                                                                                           | Pass                                                                 | Fail                                                      |
 | --- | --------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------- | --------------------------------------------------------- |
-| R1  | Attribution class is one of `pass | retrieval | generation | both | inconclusive`.                   | Harness enum is closed; invalid class cannot be written.             | Free-text class; dashboard must string-match.             |
+| R1  | Attribution class is one of `pass \| retrieval \| generation \| both \| inconclusive`.                | Harness enum is closed; invalid class cannot be written.             | Free-text class; dashboard must string-match.             |
 | R2  | A row without a gold answer lands as `inconclusive`, never as `pass`.                               | `test_inconclusive_when_no_gold` passes.                             | Missing gold silently treated as perfect retrieval.       |
 | R3  | A null judge signal pushes the row to `inconclusive` with a reason naming the null signal.          | `test_inconclusive_on_null_signal` passes.                           | Null coerced to 0 or 1; class decided on fake data.       |
 | R4  | Retrieval score is independent of the generator's answer (uses gold answer only).                   | `retrieval_scores` does not read `answer`.                           | Retrieval metric derived from the generated answer.       |
