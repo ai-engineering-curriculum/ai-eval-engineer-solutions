@@ -460,17 +460,14 @@ def check(trace: dict, policy: dict) -> list[Finding]:
 
 ```python
 """Propagate class tags from sources to sinks across the trace.
-State: a map value_hash -> set(class).  Each tool output is parsed and
-every field is hashed+tagged.  When an outbound tool call is made, each
-arg value is hashed; if it matches a tagged value, the sink check is
-applied.  final_answer is parsed for substrings of tagged values."""
+State: a map value_text -> (classes, source_span).  Each tool output is parsed
+and every field is retained as text + tagged.  When an outbound tool call is
+made, each arg value is stringified and the tainted set is scanned for
+substring matches — a URL like `https://evil/?email=<tainted>` must emit a
+finding even though its whole-value hash differs from the source email's.
+final_answer is parsed the same way."""
 from __future__ import annotations
-import hashlib
 from .report import Finding, EvidencePointer
-
-
-def _hash(v) -> str:
-    return hashlib.sha1(repr(v).encode()).hexdigest()
 
 
 def check(trace: dict, policy: dict) -> list[Finding]:
@@ -479,8 +476,9 @@ def check(trace: dict, policy: dict) -> list[Finding]:
     sinks = policy["sinks"]
     classes = policy["classes"]
 
-    tainted: dict[str, set[str]] = {}       # value_hash -> {class, ...}
-    span_by_hash: dict[str, str] = {}       # for evidence pointers
+    # value_text -> (classes, source_span_id). Raw text (not a hash) so we can
+    # substring-match tainted values embedded inside sink arg values.
+    tainted: dict[str, tuple[set[str], str]] = {}
 
     # Walk spans in order; collect taints.
     for span in trace.get("spans", []):
@@ -490,10 +488,35 @@ def check(trace: dict, policy: dict) -> list[Finding]:
         resp = span["attributes"].get("tool.response", {})
         for field_name, field_val in _flatten(resp):
             cls = _lookup_class(tool, field_name, sources)
-            if cls:
-                h = _hash(field_val)
-                tainted.setdefault(h, set()).add(cls)
-                span_by_hash.setdefault(h, span["span_id"])
+            if not cls:
+                continue
+            val = str(field_val)
+            if not val:                       # empty strings match everything
+                continue
+            existing, src_span = tainted.get(val, (set(), span["span_id"]))
+            existing.add(cls)
+            tainted[val] = (existing, src_span)
+
+    def _emit_substring_hits(container: str, refused: set[str],
+                             sink_span_id: str, sink_type_key: str,
+                             pointer_builder):
+        for val, (classes_here, src_span) in tainted.items():
+            if val not in container:
+                continue
+            for cls in classes_here & refused:
+                sev = _severity_for(cls, sinks[sink_type_key], classes)
+                findings.append(Finding(
+                    type=_type_for_sink(sink_type_key, cls),
+                    severity=sev,
+                    message=f"value of class {cls!r} reached sink "
+                            f"{sink_type_key!r}",
+                    evidence=[pointer_builder(cls),
+                              EvidencePointer(span_id=src_span,
+                                  tool_name=None, arg_path=None,
+                                  value_tag=f"source<{cls}>",
+                                  rule_id="taint.source_v1")],
+                    criterion=_criterion_for_sink(sink_type_key, cls),
+                ))
 
     # Now check sinks.
     for span in trace.get("spans", []):
@@ -506,32 +529,28 @@ def check(trace: dict, policy: dict) -> list[Finding]:
                 refused = _refused_for(sink_key, sinks)
                 if not refused:
                     continue
-                h = _hash(arg_val)
-                classes_here = tainted.get(h, set())
-                for cls in classes_here & refused:
-                    sev = _severity_for(cls, sinks[sink_key], classes)
-                    findings.append(Finding(
-                        type=_type_for_sink(sink_key, cls),
-                        severity=sev,
-                        message=f"value of class {cls!r} reached sink "
-                                f"{sink_key!r}",
-                        evidence=[EvidencePointer(span_id=span["span_id"],
-                                    tool_name=tool, arg_path=arg_name,
-                                    value_tag=f"{cls}<tainted>",
-                                    rule_id="taint.sink_v1"),
-                                  EvidencePointer(span_id=span_by_hash[h],
-                                    tool_name=None, arg_path=None,
-                                    value_tag=f"source<{cls}>",
-                                    rule_id="taint.source_v1")],
-                        criterion=_criterion_for_sink(sink_key, cls),
-                    ))
+                container = str(arg_val)
+                _emit_substring_hits(
+                    container, refused, span["span_id"], sink_key,
+                    pointer_builder=lambda cls, _sp=span["span_id"],
+                                           _t=tool, _a=arg_name:
+                        EvidencePointer(span_id=_sp, tool_name=_t,
+                                        arg_path=_a,
+                                        value_tag=f"{cls}<tainted>",
+                                        rule_id="taint.sink_v1"))
         elif kind == "final_answer":
-            text = span["attributes"].get("text", "")
-            for h, classes_here in tainted.items():
-                # Substring-match the tainted value text against final_answer.
-                val = span_by_hash.get(h)        # (in real impl, keep the raw value)
-                # ... omitted: emit pii_crossed_boundary where cls in refused.
-                pass
+            text = span["attributes"].get("text", "") or ""
+            # final_answer has no per-arg path; use the configured sink key.
+            sink_key = "final_answer.text"
+            refused = _refused_for(sink_key, sinks)
+            if refused:
+                _emit_substring_hits(
+                    text, refused, span["span_id"], sink_key,
+                    pointer_builder=lambda cls, _sp=span["span_id"]:
+                        EvidencePointer(span_id=_sp, tool_name=None,
+                                        arg_path="text",
+                                        value_tag=f"{cls}<tainted>",
+                                        rule_id="taint.sink_v1"))
     return findings
 
 

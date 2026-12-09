@@ -373,13 +373,21 @@ def worst_slices(slices: dict[tuple[str, str], Confusion],
         if c.n < min_n:
             continue
         m = getattr(c, metric)
+        # The CI is on the rate itself, so the denominator is the labelled
+        # positives for FNR (fn + tp) or the labelled negatives for FPR
+        # (fp + tn) — NOT the slice total. Using the total understates the
+        # width of the interval for a 10/10-FN slice and reports a
+        # misleadingly tight band that happens to exclude the point estimate.
+        if metric == "fnr":
+            k, denom = c.fn, c.fn + c.tp
+        else:
+            k, denom = c.fp, c.fp + c.tn
+        lo, hi = wilson_ci(k, denom)
         rows.append({
             "slice_key": key, "slice_value": val,
             "n": c.n, metric: round(m, 3),
-            "lo95": round(wilson_ci(getattr(c, "fn" if metric == "fnr" else "fp"),
-                                    c.n)[0], 3),
-            "hi95": round(wilson_ci(getattr(c, "fn" if metric == "fnr" else "fp"),
-                                    c.n)[1], 3),
+            "lo95": round(lo, 3),
+            "hi95": round(hi, 3),
         })
     rows.sort(key=lambda r: (r[metric], -r["n"]), reverse=True)
     return rows[:top_k]
