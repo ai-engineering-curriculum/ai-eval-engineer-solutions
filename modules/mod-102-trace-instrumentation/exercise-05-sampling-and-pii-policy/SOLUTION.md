@@ -94,7 +94,7 @@ def user_hash(raw_user_id: str, tenant_salt: bytes) -> str:
 Tenant salt lives in KMS; the production-only hashing library reads it at
 process start and never logs it. The hash is **pseudonymous** under GDPR Art. 4(5)
 (<https://eur-lex.europa.eu/eli/reg/2016/679/oj>), not anonymous. HMAC-SHA256 is
-specified by NIST FIPS 198-1 (<https://csrc.nist.gov/publications/detail/fips/198/1/final>).
+specified by NIST FIPS 198-1 (<https://csrc.nist.gov/pubs/fips/198-1/final>).
 Salt rotation: quarterly; a rotation log is kept so mod-109 can resolve historical
 traces via the previous salt.
 
@@ -518,7 +518,7 @@ Official standards and project documentation:
 - `redactionprocessor`, <https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/main/processor/redactionprocessor>.
 - `probabilisticsamplerprocessor`, <https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/main/processor/probabilisticsamplerprocessor>.
 - Microsoft Presidio, <https://microsoft.github.io/presidio/>.
-- NIST FIPS 198-1 — HMAC, <https://csrc.nist.gov/publications/detail/fips/198/1/final>.
+- NIST FIPS 198-1 — HMAC, <https://csrc.nist.gov/pubs/fips/198-1/final>.
 - NIST SP 800-122 — PII handling, <https://csrc.nist.gov/publications/detail/sp/800-122/final>.
 - GDPR — Regulation (EU) 2016/679, <https://eur-lex.europa.eu/eli/reg/2016/679/oj> (Art. 4(5) pseudonymisation, Art. 5(1)(e) storage limitation).
 - OWASP Top 10 for Large Language Model Applications (LLM06 — Sensitive Information Disclosure), <https://owasp.org/www-project-top-10-for-large-language-model-applications/>.
